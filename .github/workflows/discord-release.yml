@@ -3,13 +3,42 @@ name: Announce release on Discord
 on:
   release:
     types: [published]
+  # Fallback: GitHub occasionally fails to deliver the `release: published`
+  # event (notably when publishing a long-lived draft). Replay it by hand.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to announce (e.g. v0.29.0)'
+        required: true
+        type: string
 
 jobs:
   announce:
     runs-on: ubuntu-latest
     # Ignore pre-releases
-    if: github.event.release.prerelease == false
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
     steps:
+      - name: Resolve release
+        id: release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json name,body,url,isPrerelease > release.json
+          if [ "$(jq -r .isPrerelease release.json)" = "true" ]; then
+            echo "::error::$TAG is a pre-release, refusing to announce."
+            exit 1
+          fi
+          {
+            echo "name=$(jq -r .name release.json)"
+            echo "url=$(jq -r .url release.json)"
+            echo "body<<ZAPKUBE_RELEASE_BODY_EOF"
+            jq -r .body release.json
+            echo "ZAPKUBE_RELEASE_BODY_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Notify Discord
         # v1.20.0 — pinned to a SHA; bump deliberately, not automatically.
         uses: SethCohen/github-releases-to-discord@24d166886aee4646d448c8a389ff9e1ebcab3682
@@ -20,3 +49,7 @@ jobs:
           footer_timestamp: 'true'
           # GitHub's generated notes use H2/H3; Discord renders them oversized.
           # reduce_headings: 'true'
+          # Only used on workflow_dispatch: the release event payload wins.
+          release_name: ${{ steps.release.outputs.name }}
+          release_body: ${{ steps.release.outputs.body }}
+          release_html_url: ${{ steps.release.outputs.url }}
